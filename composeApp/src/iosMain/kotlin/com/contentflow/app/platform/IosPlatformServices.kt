@@ -4,6 +4,7 @@ import com.contentflow.app.domain.model.AuthResult
 import com.contentflow.app.domain.model.AuthUser
 import com.contentflow.app.domain.model.CaptionTemplate
 import com.contentflow.app.domain.model.CloudSyncBundle
+import com.contentflow.app.domain.model.CreatorLink
 import com.contentflow.app.domain.model.CreatorNote
 import com.contentflow.app.domain.model.HashtagGroup
 import com.contentflow.app.domain.model.Script
@@ -26,6 +27,10 @@ class IosShareHelper : ShareHelper {
     override fun shareScriptPdf(script: Script) {
         UIPasteboard.generalPasteboard.string = "${script.title}\n\n${script.body}"
     }
+
+    override fun openUrl(url: String) {
+        UIPasteboard.generalPasteboard.string = url.trim()
+    }
 }
 
 class IosReminderScheduler : ReminderScheduler {
@@ -42,13 +47,20 @@ class IosReminderScheduler : ReminderScheduler {
 }
 
 class IosCloudSyncService : CloudSyncService {
+    override val syncStatus: StateFlow<CloudSyncStatus> = MutableStateFlow(CloudSyncStatus()).asStateFlow()
     override fun isCloudConfigured(): Boolean = false
     override suspend fun syncScript(script: Script): Boolean = false
     override suspend fun deleteScript(scriptId: String): Boolean = false
     override suspend fun syncCaption(caption: CaptionTemplate): Boolean = false
+    override suspend fun deleteCaption(captionId: String): Boolean = false
     override suspend fun syncHashtagGroup(group: HashtagGroup): Boolean = false
+    override suspend fun deleteHashtagGroup(groupId: String): Boolean = false
     override suspend fun syncNote(note: CreatorNote): Boolean = false
+    override suspend fun deleteNote(noteId: String): Boolean = false
+    override suspend fun syncLink(link: CreatorLink): Boolean = false
+    override suspend fun deleteLink(linkId: String): Boolean = false
     override suspend fun fetchAllFromCloud(): CloudSyncBundle? = null
+    override suspend fun deleteAllUserData(): Boolean = false
 }
 
 class IosAuthService : AuthService {
@@ -67,5 +79,34 @@ class IosAuthService : AuthService {
         AuthResult.Error("Password reset requires Firebase iOS SDK.")
     override suspend fun signOut() {
         _currentUser.value = null
+    }
+    override suspend fun deleteAccount(): AuthResult {
+        _currentUser.value = null
+        return AuthResult.Error("Account deletion requires Firebase iOS SDK.")
+    }
+}
+
+class IosVoiceInputHelper : VoiceInputHelper {
+    private val _state = MutableStateFlow(VoiceInputState(isSupported = false))
+    override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
+    override fun isAvailable(): Boolean = false
+    override fun startListening(languageTag: String, onFinalText: (String) -> Unit) = Unit
+    override fun stopListening() = Unit
+    override fun clearError() = Unit
+}
+
+
+class IosPrompterSettingsStore : PrompterSettingsStore {
+    private val state = kotlinx.coroutines.flow.MutableStateFlow(
+        com.contentflow.app.domain.model.PrompterSettings()
+    )
+
+    override val settings: kotlinx.coroutines.flow.Flow<com.contentflow.app.domain.model.PrompterSettings> =
+        state
+
+    override suspend fun updateSettings(
+        transform: (com.contentflow.app.domain.model.PrompterSettings) -> com.contentflow.app.domain.model.PrompterSettings
+    ) {
+        state.value = transform(state.value)
     }
 }

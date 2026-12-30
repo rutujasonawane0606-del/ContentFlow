@@ -5,13 +5,25 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Flow Accent Bar -->
+    <!-- Teleprompter Viewfinder Frame -->
     <path
-        android:fillColor="#D9FFFFFF"
-        android:pathData="M34,39 C34,37.3 35.3,36 37,36 C38.7,36 40,37.3 40,39 L40,69 C40,70.7 38.7,72 37,72 C35.3,72 34,70.7 34,69 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M31,34 L77,34 A6,6 0 0,1 83,40 L83,68 A6,6 0 0,1 77,74 L31,74 A6,6 0 0,1 25,68 L25,40 A6,6 0 0,1 31,34 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.2" />
 
-    <!-- ContentFlow Play Triangle -->
+    <!-- Script Flow Lines inside Prompter -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,45 L58,45 M34,54 L51,54 M34,63 L46,63"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.8" />
+
+    <!-- Creator Play Arrow -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M46,35 C46,33.3 47.9,32.3 49.4,33.2 L76.4,50.2 C77.8,51.1 77.8,52.9 76.4,53.8 L49.4,70.8 C47.9,71.7 46,70.7 46,69 Z" />
+        android:pathData="M61,45.5 L74,54 L61,62.5 Z" />
 </vector>

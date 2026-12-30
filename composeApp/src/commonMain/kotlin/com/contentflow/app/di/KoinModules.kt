@@ -2,7 +2,6 @@ package com.contentflow.app.di
 
 import androidx.room.RoomDatabase
 import com.contentflow.app.data.local.ContentFlowDatabase
-import com.contentflow.app.data.local.SeedDataInitializer
 import com.contentflow.app.data.local.buildContentFlowDatabase
 import com.contentflow.app.data.repository.CreatorRepository
 import com.contentflow.app.data.repository.CreatorRepositoryImpl
@@ -13,6 +12,7 @@ import com.contentflow.app.ui.dashboard.DashboardViewModel
 import com.contentflow.app.ui.editor.ScriptEditorViewModel
 import com.contentflow.app.ui.notes.NotesViewModel
 import com.contentflow.app.ui.scripts.ScriptsViewModel
+import com.contentflow.app.ui.teleprompter.TeleprompterViewModel
 import org.koin.core.module.Module
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
@@ -28,25 +28,27 @@ val commonModule = module {
     single { get<ContentFlowDatabase>().captionDao() }
     single { get<ContentFlowDatabase>().hashtagDao() }
     single { get<ContentFlowDatabase>().noteDao() }
+    single { get<ContentFlowDatabase>().linkDao() }
 
-    single { SeedDataInitializer(get(), get(), get(), get()) }
     single<CreatorRepository> {
         CreatorRepositoryImpl(
             scriptDao = get(),
             captionDao = get(),
             hashtagDao = get(),
             noteDao = get(),
-            seedDataInitializer = get(),
+            linkDao = get(),
             reminderScheduler = get(),
-            cloudSyncService = get()
+            cloudSyncService = get(),
+            settingsStore = get()
         )
     }
 
     viewModel { DashboardViewModel(get(), get()) }
     viewModel { ScriptsViewModel(get()) }
-    viewModel { ScriptEditorViewModel(get(), get()) }
+    viewModel { TeleprompterViewModel(get(), get()) }
+    viewModel { ScriptEditorViewModel(get(), get(), get(), get()) }
     viewModel { CalendarViewModel(get()) }
-    viewModel { CaptionHashtagViewModel(get(), get()) }
+    viewModel { CaptionHashtagViewModel(get(), get(), get()) }
     viewModel { NotesViewModel(get()) }
-    viewModel { AccountSyncViewModel(get(), get()) }
+    viewModel { AccountSyncViewModel(get(), get(), get(), get(), get(), get()) }
 }

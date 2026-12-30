@@ -1,21 +1,35 @@
 package com.contentflow.app.platform
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -27,13 +41,25 @@ import com.contentflow.app.domain.model.AuthResult
 import com.contentflow.app.domain.model.AuthUser
 import com.contentflow.app.domain.model.CaptionTemplate
 import com.contentflow.app.domain.model.CloudSyncBundle
+import com.contentflow.app.domain.model.CreatorLink
 import com.contentflow.app.domain.model.CreatorNote
 import com.contentflow.app.domain.model.HashtagGroup
+import com.contentflow.app.domain.model.LinkCategory
 import com.contentflow.app.domain.model.NoteType
 import com.contentflow.app.domain.model.PlatformType
+import com.contentflow.app.domain.model.PrompterSettings
 import com.contentflow.app.domain.model.Script
 import com.contentflow.app.domain.model.ScriptCategory
 import com.contentflow.app.domain.model.ScriptStatus
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
@@ -42,20 +68,29 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.contentflow.app.data.repository.CreatorRepository
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+import org.koin.core.context.GlobalContext
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
-import java.util.concurrent.TimeUnit
 
 object ReminderNotificationChannel {
-    const val CHANNEL_ID = "contentflow_reminders"
+    const val CHANNEL_ID = "contentflow_reminders_v2"
 
     fun ensureCreated(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -65,9 +100,10 @@ object ReminderNotificationChannel {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     "Content Publishing Reminders",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Alerts for scheduled Instagram & YouTube content"
+                    description = "Exact-time alerts for scheduled content & publishing reminders"
+                    enableVibration(true)
                 }
                 manager.createNotificationChannel(channel)
             }
@@ -89,6 +125,8 @@ object GoogleSignInBridge {
         if (activityRef?.get() === activity) {
             activityRef = null
             launcher = null
+            pendingTokenDeferred?.cancel()
+            pendingTokenDeferred = null
         }
     }
 
@@ -160,6 +198,14 @@ class AndroidAuthService(
         if (!isFirebaseAuthConfigured()) return false
         val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
         return id != 0
+    }
+
+    override fun isRecentSignInRequiredForDelete(): Boolean {
+        if (!isFirebaseAuthConfigured()) return false
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() ?: return false
+        val lastSignIn = user.metadata?.lastSignInTimestamp ?: 0L
+        if (lastSignIn <= 0L) return false
+        return (System.currentTimeMillis() - lastSignIn) > 4 * 60 * 1000L
     }
 
     override suspend fun signInWithEmail(email: String, password: String): AuthResult {
@@ -268,6 +314,27 @@ class AndroidAuthService(
         _currentUser.value = null
     }
 
+    override suspend fun deleteAccount(): AuthResult {
+        if (!isFirebaseAuthConfigured()) {
+            return AuthResult.Error("Firebase is not configured.")
+        }
+        val firebaseUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            ?: return AuthResult.Error("No signed-in account found.")
+        return runCatching {
+            val snapshot = firebaseUser.toAuthUser()
+            firebaseUser.delete().await()
+            signOut()
+            AuthResult.Success(snapshot)
+        }.getOrElse { err ->
+            val msg = if (err is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException) {
+                "Security check: Please tap Sign Out and Sign In again, then tap Delete Account."
+            } else {
+                err.localizedMessage ?: "Failed to delete account."
+            }
+            AuthResult.Error(msg)
+        }
+    }
+
     private fun FirebaseUser.toAuthUser(): AuthUser = AuthUser(
         uid = uid,
         email = email.orEmpty(),
@@ -296,27 +363,116 @@ class AndroidShareHelper(
         val chooser = Intent.createChooser(sendIntent, "Share Script").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        runCatching { context.startActivity(chooser) }
     }
 
     override fun shareScriptPdf(script: Script) {
-        val pdfFile = generateScriptPdfFile(script)
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            pdfFile
+        runCatching {
+            val pdfFile = generateScriptPdfFile(script)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                pdfFile
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_SUBJECT, script.title.ifBlank { "ContentFlow Script" })
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share Script PDF").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
+        }
+    }
+
+    override fun sendEmail(to: String, subject: String, body: String): Boolean {
+        val cleanRecipient = to.trim()
+        if (cleanRecipient.isBlank()) return false
+
+        val sendToIntent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:")
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanRecipient))
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        val primaryIntent = runCatching {
+            val matches = context.packageManager.queryIntentActivities(sendToIntent, 0)
+            when {
+                matches.size == 1 -> sendToIntent.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                matches.size > 1 -> Intent.createChooser(sendToIntent, "Send Email").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                else -> null
+            }
+        }.getOrNull()
+
+        if (primaryIntent != null) {
+            val launched = runCatching {
+                context.startActivity(primaryIntent)
+                true
+            }.getOrDefault(false)
+            if (launched) return true
+        }
+
+        val mailtoUri = Uri.parse(
+            "mailto:${Uri.encode(cleanRecipient)}?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}"
         )
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"
-            putExtra(Intent.EXTRA_SUBJECT, script.title.ifBlank { "ContentFlow Script" })
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val fallbackLaunched = listOf(Intent.ACTION_SENDTO, Intent.ACTION_VIEW).any { action ->
+            runCatching {
+                val intent = Intent(action, mailtoUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
         }
-        val chooser = Intent.createChooser(shareIntent, "Share Script PDF").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (fallbackLaunched) return true
+
+        val rfcIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "message/rfc822"
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanRecipient))
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
         }
-        context.startActivity(chooser)
+        return runCatching {
+            val chooser = Intent.createChooser(rfcIntent, "Send Email").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun openUrl(url: String) {
+        val cleaned = url.trim()
+        if (cleaned.isBlank()) return
+        val lower = cleaned.lowercase()
+        val hasScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(lower)
+        val isMailTo = lower.startsWith("mailto:")
+        val isHttp = lower.startsWith("http://") || lower.startsWith("https://")
+        if (hasScheme && !isMailTo && !isHttp) return
+        val normalized = if (hasScheme) cleaned else "https://$cleaned"
+        val parsed = runCatching { Uri.parse(normalized) }.getOrNull() ?: return
+        val scheme = parsed.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+            if (parsed.host.isNullOrBlank()) return
+            runCatching {
+                val viewIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(viewIntent)
+            }
+        } else if (scheme == "mailto") {
+            val rawPart = parsed.schemeSpecificPart.orEmpty()
+            val recipient = rawPart.substringBefore('?').trim()
+            if (recipient.isBlank()) return
+            val subject = runCatching { parsed.getQueryParameter("subject").orEmpty() }.getOrDefault("")
+            val body = runCatching { parsed.getQueryParameter("body").orEmpty() }.getOrDefault("")
+            sendEmail(recipient, subject, body)
+        }
     }
 
     private fun generateScriptPdfFile(script: Script): File {
@@ -444,13 +600,20 @@ class AndroidShareHelper(
         drawSection("FULL SCRIPT", script.body)
         drawSection("VOICE-OVER NOTES", script.voiceOverNotes)
         drawSection("THUMBNAIL IDEA", script.thumbnailIdea)
-        drawSection("INSTAGRAM CAPTION", script.instagramCaption)
-        drawSection("YOUTUBE DESCRIPTION", script.youtubeDescription)
+        drawSection("${script.platform.label.uppercase()} CAPTION / POST", script.instagramCaption)
+        drawSection("DETAILED DESCRIPTION", script.youtubeDescription)
+        drawSection("LINKS & REFERENCES", script.links)
         drawSection("HASHTAGS", script.hashtags)
 
         document.finishPage(page)
 
         val dir = File(context.cacheDir, "shared_scripts").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+        dir.listFiles()?.forEach { old ->
+            if (old.isFile && old.lastModified() < cutoff) {
+                runCatching { old.delete() }
+            }
+        }
         val safeName = script.title
             .ifBlank { "contentflow_script" }
             .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
@@ -466,6 +629,87 @@ class AndroidShareHelper(
     }
 }
 
+object ReminderNotificationHelper {
+    const val ACTION_FIRE_REMINDER = "com.contentflow.app.ACTION_FIRE_REMINDER"
+    const val ACTION_MARK_SENT = "com.contentflow.app.ACTION_MARK_SENT"
+    const val ACTION_SNOOZE_30M = "com.contentflow.app.ACTION_SNOOZE_30M"
+    const val EXTRA_SCRIPT_ID = "extra_script_id"
+    const val EXTRA_TITLE = "extra_title"
+    const val EXTRA_PLATFORM = "extra_platform"
+
+    fun showNotification(
+        context: Context,
+        scriptId: String,
+        title: String,
+        platformLabel: String
+    ) {
+        ReminderNotificationChannel.ensureCreated(context)
+        val notificationId = scriptId.hashCode()
+
+        val launchIntent = context.packageManager
+            .getLaunchIntentForPackage(context.packageName)
+            ?.apply {
+                putExtra(ReminderDeepLinkBus.EXTRA_SCRIPT_ID, scriptId)
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+        val contentPendingIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                context,
+                notificationId,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val markSentIntent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+            action = ACTION_MARK_SENT
+            putExtra(EXTRA_SCRIPT_ID, scriptId)
+        }
+        val markSentPendingIntent = PendingIntent.getBroadcast(
+            context,
+            ("${scriptId}_sent").hashCode(),
+            markSentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val snoozeIntent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+            action = ACTION_SNOOZE_30M
+            putExtra(EXTRA_SCRIPT_ID, scriptId)
+            putExtra(EXTRA_TITLE, title)
+            putExtra(EXTRA_PLATFORM, platformLabel)
+        }
+        val snoozePendingIntent = PendingIntent.getBroadcast(
+            context,
+            ("${scriptId}_snooze").hashCode(),
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, ReminderNotificationChannel.CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Publishing Reminder ($platformLabel)")
+            .setContentText(title)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$title\nScheduled time reached — tap to open or mark as Sent."))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .addAction(0, "Mark as Sent", markSentPendingIntent)
+            .addAction(0, "Snooze 30m", snoozePendingIntent)
+            .build()
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching {
+            manager.notify(notificationId, notification)
+        }
+    }
+
+    fun dismissNotification(context: Context, scriptId: String) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(scriptId.hashCode())
+    }
+}
+
 class AndroidReminderScheduler(
     private val context: Context
 ) : ReminderScheduler {
@@ -475,30 +719,137 @@ class AndroidReminderScheduler(
         platformLabel: String,
         triggerAtMillis: Long
     ) {
-        val delayMs = (triggerAtMillis - System.currentTimeMillis()).coerceAtLeast(5_000L)
-        val inputData = Data.Builder()
-            .putString(ContentReminderWorker.KEY_SCRIPT_ID, scriptId)
-            .putString(ContentReminderWorker.KEY_TITLE, title)
-            .putString(ContentReminderWorker.KEY_PLATFORM, platformLabel)
-            .build()
+        val targetAt = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 3_000L)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pendingIntent = buildAlarmPendingIntent(
+            scriptId = scriptId,
+            title = title,
+            platformLabel = platformLabel,
+            flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
 
-        val request = OneTimeWorkRequestBuilder<ContentReminderWorker>()
-            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-            .setInputData(inputData)
-            .build()
-
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            uniqueWorkName(scriptId),
-            ExistingWorkPolicy.REPLACE,
-            request
-        )
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, targetAt, pendingIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, targetAt, pendingIntent)
+            }
+        }
     }
 
     override fun cancelReminder(scriptId: String) {
-        WorkManager.getInstance(context).cancelUniqueWork(uniqueWorkName(scriptId))
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pendingIntent = buildAlarmPendingIntent(
+            scriptId = scriptId,
+            title = "",
+            platformLabel = "",
+            flags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+        runCatching {
+            WorkManager.getInstance(context).cancelUniqueWork("script_reminder_$scriptId")
+        }
     }
 
-    private fun uniqueWorkName(scriptId: String) = "script_reminder_$scriptId"
+    private fun buildAlarmPendingIntent(
+        scriptId: String,
+        title: String,
+        platformLabel: String,
+        flags: Int
+    ): PendingIntent? {
+        val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+            action = ReminderNotificationHelper.ACTION_FIRE_REMINDER
+            putExtra(ReminderNotificationHelper.EXTRA_SCRIPT_ID, scriptId)
+            putExtra(ReminderNotificationHelper.EXTRA_TITLE, title)
+            putExtra(ReminderNotificationHelper.EXTRA_PLATFORM, platformLabel)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ("${scriptId}_alarm").hashCode(),
+            intent,
+            flags
+        )
+    }
+}
+
+class ReminderAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val scriptId = intent.getStringExtra(ReminderNotificationHelper.EXTRA_SCRIPT_ID) ?: return
+        val title = intent.getStringExtra(ReminderNotificationHelper.EXTRA_TITLE) ?: "Scheduled Content"
+        val platform = intent.getStringExtra(ReminderNotificationHelper.EXTRA_PLATFORM) ?: "ContentFlow"
+        val action = intent.action ?: ReminderNotificationHelper.ACTION_FIRE_REMINDER
+
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val repo = GlobalContext.getOrNull()?.get<CreatorRepository>()
+                when (action) {
+                    ReminderNotificationHelper.ACTION_MARK_SENT -> {
+                        repo?.markScriptSent(scriptId)
+                        ReminderNotificationHelper.dismissNotification(context, scriptId)
+                    }
+                    ReminderNotificationHelper.ACTION_SNOOZE_30M -> {
+                        ReminderNotificationHelper.dismissNotification(context, scriptId)
+                        val snoozeAt = System.currentTimeMillis() + 30L * 60L * 1000L
+                        val existing = repo?.getScriptById(scriptId)
+                        if (existing != null && !existing.isSentOrUsed) {
+                            repo.saveScript(
+                                existing.copy(
+                                    publishingDateMillis = snoozeAt,
+                                    reminderEnabled = true,
+                                    reminderSentAtMillis = null
+                                )
+                            )
+                        } else {
+                            AndroidReminderScheduler(context).scheduleReminder(scriptId, title, platform, snoozeAt)
+                        }
+                    }
+                    else -> {
+                        val existing = repo?.getScriptById(scriptId)
+                        if (existing != null && existing.isSentOrUsed) {
+                            return@launch
+                        }
+                        repo?.markReminderDelivered(scriptId)
+                        ReminderNotificationHelper.showNotification(
+                            context = context,
+                            scriptId = scriptId,
+                            title = existing?.title?.ifBlank { title } ?: title,
+                            platformLabel = existing?.platform?.label ?: platform
+                        )
+                    }
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
+
+class ReminderBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action !in ALLOWED_BOOT_ACTIONS) return
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                GlobalContext.getOrNull()?.get<CreatorRepository>()?.reschedulePendingReminders()
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    private companion object {
+        val ALLOWED_BOOT_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED
+        )
+    }
 }
 
 class ContentReminderWorker(
@@ -507,32 +858,11 @@ class ContentReminderWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        ReminderNotificationChannel.ensureCreated(applicationContext)
         val scriptId = inputData.getString(KEY_SCRIPT_ID) ?: "reminder"
         val title = inputData.getString(KEY_TITLE) ?: "Scheduled Content"
         val platform = inputData.getString(KEY_PLATFORM) ?: "ContentFlow"
-
-        val launchIntent = applicationContext.packageManager
-            .getLaunchIntentForPackage(applicationContext.packageName)
-        val pendingIntent = launchIntent?.let {
-            android.app.PendingIntent.getActivity(
-                applicationContext,
-                scriptId.hashCode(),
-                it,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-            )
-        }
-
-        val notification = NotificationCompat.Builder(applicationContext, ReminderNotificationChannel.CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Publishing Reminder ($platform)")
-            .setContentText(title)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(scriptId.hashCode(), notification)
+        GlobalContext.getOrNull()?.get<CreatorRepository>()?.markReminderDelivered(scriptId)
+        ReminderNotificationHelper.showNotification(applicationContext, scriptId, title, platform)
         return Result.success()
     }
 
@@ -546,6 +876,19 @@ class ContentReminderWorker(
 class AndroidCloudSyncService(
     private val context: Context
 ) : CloudSyncService {
+
+    @Volatile
+    private var lastErrorMessage: String? = null
+
+    private val _syncStatus = MutableStateFlow(CloudSyncStatus())
+    override val syncStatus: StateFlow<CloudSyncStatus> = _syncStatus.asStateFlow()
+
+    override fun lastSyncError(): String? = lastErrorMessage
+
+    override fun resetStatus() {
+        lastErrorMessage = null
+        _syncStatus.value = CloudSyncStatus()
+    }
 
     private fun isFirebaseReady(): Boolean {
         return try {
@@ -572,9 +915,65 @@ class AndroidCloudSyncService(
         return currentUid() != null
     }
 
+    private fun formatFirestoreError(err: Throwable): String {
+        return when (err) {
+            is TimeoutCancellationException ->
+                "Firebase server timeout. Saved locally — tap Sync Now when online."
+            is FirebaseFirestoreException -> when (err.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Firestore permission denied. Check Firestore Rules for users/{userId}."
+                FirebaseFirestoreException.Code.NOT_FOUND ->
+                    "Firestore database not found. Create (default) Firestore Database in Firebase Console."
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "Internet or Firebase server unavailable. Saved locally — will retry."
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    "Firebase session expired. Please Sign Out and Sign In again."
+                else -> err.localizedMessage ?: "Firestore error (${err.code.name})."
+            }
+            else -> err.localizedMessage ?: "Firestore sync failed."
+        }
+    }
+
+    private suspend fun runFirestoreWrite(opName: String, block: suspend () -> Unit): Boolean {
+        _syncStatus.value = _syncStatus.value.copy(isSyncing = true)
+        return try {
+            withTimeout(15_000L) {
+                block()
+            }
+            lastErrorMessage = null
+            _syncStatus.value = CloudSyncStatus(
+                isSyncing = false,
+                lastError = null,
+                lastSyncedAtMillis = System.currentTimeMillis()
+            )
+            true
+        } catch (err: TimeoutCancellationException) {
+            val formatted = formatFirestoreError(err)
+            Log.e("ContentFlowSync", "$opName timeout: $formatted", err)
+            lastErrorMessage = formatted
+            _syncStatus.value = _syncStatus.value.copy(isSyncing = false, lastError = formatted)
+            false
+        } catch (err: CancellationException) {
+            _syncStatus.value = _syncStatus.value.copy(isSyncing = false)
+            throw err
+        } catch (err: Throwable) {
+            val formatted = formatFirestoreError(err)
+            Log.e("ContentFlowSync", "$opName failed: $formatted", err)
+            lastErrorMessage = formatted
+            _syncStatus.value = _syncStatus.value.copy(isSyncing = false, lastError = formatted)
+            false
+        }
+    }
+
     override suspend fun syncScript(script: Script): Boolean {
-        val col = userCollection("scripts") ?: return false
-        return runCatching {
+        val col = userCollection("scripts")
+        if (col == null) {
+            val msg = "Not signed in to Firebase (or google-services.json missing)."
+            lastErrorMessage = msg
+            _syncStatus.value = _syncStatus.value.copy(isSyncing = false, lastError = msg)
+            return false
+        }
+        return runFirestoreWrite("syncScript(${script.id})") {
             val payload = mapOf(
                 "id" to script.id,
                 "title" to script.title,
@@ -587,30 +986,30 @@ class AndroidCloudSyncService(
                 "publishingDateMillis" to script.publishingDateMillis,
                 "reminderEnabled" to script.reminderEnabled,
                 "isFavorite" to script.isFavorite,
+                "isPinned" to script.isPinned,
                 "instagramCaption" to script.instagramCaption,
                 "youtubeDescription" to script.youtubeDescription,
                 "hashtags" to script.hashtags,
+                "links" to script.links,
                 "voiceOverNotes" to script.voiceOverNotes,
                 "thumbnailIdea" to script.thumbnailIdea,
                 "createdAtMillis" to script.createdAtMillis,
-                "updatedAtMillis" to script.updatedAtMillis
+                "updatedAtMillis" to script.updatedAtMillis,
+                "sentAtMillis" to script.sentAtMillis,
+                "reminderSentAtMillis" to script.reminderSentAtMillis
             )
             col.document(script.id).set(payload).await()
-            true
-        }.getOrDefault(false)
+        }
     }
 
     override suspend fun deleteScript(scriptId: String): Boolean {
         val col = userCollection("scripts") ?: return false
-        return runCatching {
-            col.document(scriptId).delete().await()
-            true
-        }.getOrDefault(false)
+        return runFirestoreWrite("deleteScript($scriptId)") { col.document(scriptId).delete().await() }
     }
 
     override suspend fun syncCaption(caption: CaptionTemplate): Boolean {
         val col = userCollection("captions") ?: return false
-        return runCatching {
+        return runFirestoreWrite("syncCaption(${caption.id})") {
             val payload = mapOf(
                 "id" to caption.id,
                 "title" to caption.title,
@@ -620,13 +1019,17 @@ class AndroidCloudSyncService(
                 "updatedAtMillis" to caption.updatedAtMillis
             )
             col.document(caption.id).set(payload).await()
-            true
-        }.getOrDefault(false)
+        }
+    }
+
+    override suspend fun deleteCaption(captionId: String): Boolean {
+        val col = userCollection("captions") ?: return false
+        return runFirestoreWrite("deleteCaption($captionId)") { col.document(captionId).delete().await() }
     }
 
     override suspend fun syncHashtagGroup(group: HashtagGroup): Boolean {
         val col = userCollection("hashtag_groups") ?: return false
-        return runCatching {
+        return runFirestoreWrite("syncHashtagGroup(${group.id})") {
             val payload = mapOf(
                 "id" to group.id,
                 "name" to group.name,
@@ -635,13 +1038,17 @@ class AndroidCloudSyncService(
                 "updatedAtMillis" to group.updatedAtMillis
             )
             col.document(group.id).set(payload).await()
-            true
-        }.getOrDefault(false)
+        }
+    }
+
+    override suspend fun deleteHashtagGroup(groupId: String): Boolean {
+        val col = userCollection("hashtag_groups") ?: return false
+        return runFirestoreWrite("deleteHashtagGroup($groupId)") { col.document(groupId).delete().await() }
     }
 
     override suspend fun syncNote(note: CreatorNote): Boolean {
         val col = userCollection("notes") ?: return false
-        return runCatching {
+        return runFirestoreWrite("syncNote(${note.id})") {
             val payload = mapOf(
                 "id" to note.id,
                 "title" to note.title,
@@ -654,17 +1061,48 @@ class AndroidCloudSyncService(
                 "updatedAtMillis" to note.updatedAtMillis
             )
             col.document(note.id).set(payload).await()
-            true
-        }.getOrDefault(false)
+        }
+    }
+
+    override suspend fun deleteNote(noteId: String): Boolean {
+        val col = userCollection("notes") ?: return false
+        return runFirestoreWrite("deleteNote($noteId)") { col.document(noteId).delete().await() }
+    }
+
+    override suspend fun syncLink(link: CreatorLink): Boolean {
+        val col = userCollection("links") ?: return false
+        return runFirestoreWrite("syncLink(${link.id})") {
+            val payload = mapOf(
+                "id" to link.id,
+                "title" to link.title,
+                "url" to link.url,
+                "note" to link.note,
+                "category" to link.category.name,
+                "isFavorite" to link.isFavorite,
+                "updatedAtMillis" to link.updatedAtMillis
+            )
+            col.document(link.id).set(payload).await()
+        }
+    }
+
+    override suspend fun deleteLink(linkId: String): Boolean {
+        val col = userCollection("links") ?: return false
+        return runFirestoreWrite("deleteLink($linkId)") { col.document(linkId).delete().await() }
     }
 
     override suspend fun fetchAllFromCloud(): CloudSyncBundle? {
         if (!isCloudConfigured()) return null
-        return runCatching {
-            val scriptsSnap = userCollection("scripts")?.get()?.await()
-            val captionsSnap = userCollection("captions")?.get()?.await()
-            val tagsSnap = userCollection("hashtag_groups")?.get()?.await()
-            val notesSnap = userCollection("notes")?.get()?.await()
+        _syncStatus.value = _syncStatus.value.copy(isSyncing = true)
+        return try {
+            val (scriptsSnap, captionsSnap, tagsSnap, notesSnap, linksSnap) = withTimeout(15_000L) {
+                listOf(
+                    userCollection("scripts")?.get()?.await(),
+                    userCollection("captions")?.get()?.await(),
+                    userCollection("hashtag_groups")?.get()?.await(),
+                    userCollection("notes")?.get()?.await(),
+                    userCollection("links")?.get()?.await()
+                )
+            }
 
             val scripts = scriptsSnap?.documents.orEmpty().mapNotNull { doc ->
                 val id = doc.getString("id") ?: doc.id
@@ -680,14 +1118,18 @@ class AndroidCloudSyncService(
                     publishingDateMillis = doc.getLong("publishingDateMillis"),
                     reminderEnabled = doc.getBoolean("reminderEnabled") ?: false,
                     isFavorite = doc.getBoolean("isFavorite") ?: false,
+                    isPinned = doc.getBoolean("isPinned") ?: false,
                     instagramCaption = doc.getString("instagramCaption").orEmpty(),
                     youtubeDescription = doc.getString("youtubeDescription").orEmpty(),
                     hashtags = doc.getString("hashtags").orEmpty(),
+                    links = doc.getString("links").orEmpty(),
                     voiceOverNotes = doc.getString("voiceOverNotes").orEmpty(),
                     thumbnailIdea = doc.getString("thumbnailIdea").orEmpty(),
                     createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
                     updatedAtMillis = doc.getLong("updatedAtMillis") ?: 0L,
-                    syncedAtMillis = System.currentTimeMillis()
+                    syncedAtMillis = System.currentTimeMillis(),
+                    sentAtMillis = doc.getLong("sentAtMillis"),
+                    reminderSentAtMillis = doc.getLong("reminderSentAtMillis")
                 )
             }
 
@@ -726,12 +1168,460 @@ class AndroidCloudSyncService(
                 )
             }
 
+            val links = linksSnap?.documents.orEmpty().map { doc ->
+                CreatorLink(
+                    id = doc.getString("id") ?: doc.id,
+                    title = doc.getString("title").orEmpty(),
+                    url = doc.getString("url").orEmpty(),
+                    note = doc.getString("note").orEmpty(),
+                    category = LinkCategory.fromName(doc.getString("category").orEmpty()),
+                    isFavorite = doc.getBoolean("isFavorite") ?: false,
+                    updatedAtMillis = doc.getLong("updatedAtMillis") ?: 0L
+                )
+            }
+
+            lastErrorMessage = null
+            _syncStatus.value = CloudSyncStatus(
+                isSyncing = false,
+                lastError = null,
+                lastSyncedAtMillis = System.currentTimeMillis()
+            )
             CloudSyncBundle(
                 scripts = scripts,
                 captions = captions,
                 hashtagGroups = groups,
-                notes = notes
+                notes = notes,
+                links = links
             )
-        }.getOrNull()
+        } catch (err: CancellationException) {
+            if (err is TimeoutCancellationException) {
+                val formatted = formatFirestoreError(err)
+                Log.e("ContentFlowSync", "fetchAllFromCloud timeout: $formatted", err)
+                lastErrorMessage = formatted
+                _syncStatus.value = _syncStatus.value.copy(isSyncing = false, lastError = formatted)
+                return null
+            }
+            _syncStatus.value = _syncStatus.value.copy(isSyncing = false)
+            throw err
+        } catch (err: Throwable) {
+            val formatted = formatFirestoreError(err)
+            Log.e("ContentFlowSync", "fetchAllFromCloud failed: $formatted", err)
+            lastErrorMessage = formatted
+            _syncStatus.value = _syncStatus.value.copy(isSyncing = false, lastError = formatted)
+            null
+        }
+    }
+
+    override suspend fun deleteAllUserData(): Boolean {
+        val uid = currentUid() ?: return false
+        return runFirestoreWrite("deleteAllUserData($uid)") {
+            val db = FirebaseFirestore.getInstance()
+            val userDoc = db.collection("users").document(uid)
+            val refs = buildList {
+                listOf("scripts", "captions", "hashtag_groups", "notes", "links").forEach { name ->
+                    val docs = userDoc.collection(name).get().await().documents
+                    docs.forEach { add(it.reference) }
+                }
+                add(userDoc)
+            }
+            refs.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+            }
+        }
+    }
+}
+
+object AudioPermissionBridge {
+    private var activityRef: WeakReference<Activity>? = null
+    private var requestLauncher: (() -> Unit)? = null
+    private var pendingCallback: ((Boolean) -> Unit)? = null
+
+    fun attach(activity: Activity, launcher: () -> Unit) {
+        activityRef = WeakReference(activity)
+        requestLauncher = launcher
+    }
+
+    fun detach(activity: Activity) {
+        if (activityRef?.get() === activity) {
+            activityRef = null
+            requestLauncher = null
+            pendingCallback = null
+        }
+    }
+
+    fun currentActivity(): Activity? = activityRef?.get()
+
+    fun requestAudioPermission(onResult: (Boolean) -> Unit) {
+        val launcher = requestLauncher
+        if (launcher == null) {
+            onResult(false)
+            return
+        }
+        pendingCallback = onResult
+        launcher()
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        val cb = pendingCallback
+        pendingCallback = null
+        cb?.invoke(granted)
+    }
+}
+
+object VoiceDialogBridge {
+    private var activityRef: WeakReference<Activity>? = null
+    private var launcher: ((Intent) -> Unit)? = null
+    private var pendingCallback: ((String?) -> Unit)? = null
+
+    fun attach(activity: Activity, launch: (Intent) -> Unit) {
+        activityRef = WeakReference(activity)
+        launcher = launch
+    }
+
+    fun detach(activity: Activity) {
+        if (activityRef?.get() === activity) {
+            activityRef = null
+            launcher = null
+            pendingCallback = null
+        }
+    }
+
+    fun isAvailable(): Boolean = launcher != null
+
+    fun launch(intent: Intent, onResult: (String?) -> Unit): Boolean {
+        val activeLauncher = launcher ?: return false
+        pendingCallback = onResult
+        return runCatching {
+            activeLauncher(intent)
+            true
+        }.getOrElse {
+            pendingCallback = null
+            false
+        }
+    }
+
+    fun onActivityResult(resultCode: Int, data: Intent?) {
+        val cb = pendingCallback
+        pendingCallback = null
+        if (resultCode == Activity.RESULT_OK) {
+            val spoken = data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            cb?.invoke(spoken)
+        } else {
+            cb?.invoke(null)
+        }
+    }
+}
+
+class AndroidVoiceInputHelper(
+    private val context: Context
+) : VoiceInputHelper {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val _state = MutableStateFlow(
+        VoiceInputState(isSupported = isAvailable())
+    )
+    override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var manualStop = false
+    private var stopTimeoutRunnable: Runnable? = null
+    private var activeCallback: ((String) -> Unit)? = null
+
+    private fun hasDirectRecognitionService(): Boolean {
+        return runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+    }
+
+    private fun hasSpeechDialogActivity(): Boolean {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        return runCatching {
+            context.packageManager.resolveActivity(intent, 0) != null
+        }.getOrDefault(false)
+    }
+
+    override fun isAvailable(): Boolean {
+        return hasDirectRecognitionService() || hasSpeechDialogActivity()
+    }
+
+    override fun clearError() {
+        _state.value = _state.value.copy(errorMessage = null)
+    }
+
+    override fun startListening(languageTag: String, onFinalText: (String) -> Unit) {
+        if (!isAvailable()) {
+            _state.value = _state.value.copy(
+                isSupported = false,
+                isListening = false,
+                errorMessage = "Speech recognition service is not available on this device."
+            )
+            return
+        }
+
+        _state.value = _state.value.copy(errorMessage = null)
+
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!granted) {
+            mainHandler.post {
+                AudioPermissionBridge.requestAudioPermission { allowed ->
+                    if (allowed) {
+                        beginRecognizerOnMain(languageTag, onFinalText)
+                    } else {
+                        _state.value = _state.value.copy(
+                            isListening = false,
+                            errorMessage = "Microphone permission is required for voice typing."
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        beginRecognizerOnMain(languageTag, onFinalText)
+    }
+
+    private fun buildRecognizeIntent(languageTag: String): Intent {
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+    }
+
+    private fun launchVoiceDialogFallback(languageTag: String, onFinalText: (String) -> Unit): Boolean {
+        if (!hasSpeechDialogActivity() || !VoiceDialogBridge.isAvailable()) {
+            return false
+        }
+        val dialogIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now...")
+        }
+        _state.value = _state.value.copy(
+            isSupported = true,
+            isListening = true,
+            partialText = "",
+            errorMessage = null
+        )
+        val launched = VoiceDialogBridge.launch(dialogIntent) { spoken ->
+            _state.value = _state.value.copy(isListening = false, partialText = "")
+            val clean = spoken?.trim().orEmpty()
+            if (clean.isNotBlank()) {
+                onFinalText(clean)
+            }
+        }
+        if (!launched) {
+            _state.value = _state.value.copy(isListening = false, partialText = "")
+        }
+        return launched
+    }
+
+    private fun beginRecognizerOnMain(languageTag: String, onFinalText: (String) -> Unit) {
+        mainHandler.post {
+            manualStop = false
+            cancelStopTimeout()
+            destroyRecognizer()
+
+            if (!hasDirectRecognitionService()) {
+                if (!launchVoiceDialogFallback(languageTag, onFinalText)) {
+                    _state.value = _state.value.copy(
+                        isListening = false,
+                        errorMessage = "Enable Google Voice Typing in device settings to use Mic."
+                    )
+                }
+                return@post
+            }
+
+            // Use applicationContext (never Activity) so a singleton helper cannot leak an Activity.
+            val appContext = context.applicationContext ?: context
+            val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull()
+            if (recognizer == null) {
+                if (!launchVoiceDialogFallback(languageTag, onFinalText)) {
+                    _state.value = _state.value.copy(
+                        isListening = false,
+                        errorMessage = "Unable to start microphone recognizer."
+                    )
+                }
+                return@post
+            }
+            speechRecognizer = recognizer
+            activeCallback = onFinalText
+            var receivedSpeech = false
+            _state.value = _state.value.copy(
+                isSupported = true,
+                isListening = true,
+                partialText = "",
+                errorMessage = null
+            )
+
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    _state.value = _state.value.copy(isListening = true, errorMessage = null)
+                }
+
+                override fun onBeginningOfSpeech() {
+                    receivedSpeech = true
+                }
+
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        .orEmpty()
+                    if (partial.isNotBlank()) {
+                        receivedSpeech = true
+                        _state.value = _state.value.copy(partialText = partial)
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    cancelStopTimeout()
+                    val callback = activeCallback
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        .orEmpty()
+                        .trim()
+                    val fallbackPartial = _state.value.partialText.trim()
+                    val finalText = spoken.ifBlank { fallbackPartial }
+                    _state.value = _state.value.copy(isListening = false, partialText = "")
+                    destroyRecognizer()
+                    if (finalText.isNotBlank()) {
+                        callback?.invoke(finalText)
+                    }
+                }
+
+                override fun onError(error: Int) {
+                    cancelStopTimeout()
+                    val callback = activeCallback
+                    val wasManual = manualStop
+                    manualStop = false
+                    val partial = _state.value.partialText.trim()
+                    _state.value = _state.value.copy(isListening = false, partialText = "")
+                    destroyRecognizer()
+                    if (wasManual) {
+                        if (partial.isNotBlank()) callback?.invoke(partial)
+                        return
+                    }
+                    if (!receivedSpeech && (
+                            error == SpeechRecognizer.ERROR_CLIENT ||
+                                error == SpeechRecognizer.ERROR_SERVER ||
+                                error == SpeechRecognizer.ERROR_AUDIO ||
+                                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                                error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                                error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                                error == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT ||
+                                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                            )
+                    ) {
+                        if (callback != null && launchVoiceDialogFallback(languageTag, callback)) {
+                            return
+                        }
+                    }
+                    val msg = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that — tap Mic and speak again."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow Microphone permission for voice typing."
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during voice typing — check internet & try again."
+                        else -> "Voice typing stopped — tap Mic to try again."
+                    }
+                    _state.value = _state.value.copy(errorMessage = msg)
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+
+            val intent = buildRecognizeIntent(languageTag)
+            runCatching {
+                recognizer.startListening(intent)
+            }.onFailure {
+                destroyRecognizer()
+                if (!launchVoiceDialogFallback(languageTag, onFinalText)) {
+                    _state.value = _state.value.copy(
+                        isListening = false,
+                        partialText = "",
+                        errorMessage = "Could not open voice recognizer."
+                    )
+                }
+            }
+        }
+    }
+
+    override fun stopListening() {
+        mainHandler.post {
+            manualStop = true
+            runCatching { speechRecognizer?.stopListening() }
+            if (speechRecognizer == null) {
+                _state.value = _state.value.copy(isListening = false, partialText = "")
+            } else {
+                cancelStopTimeout()
+                val runnable = Runnable {
+                    if (_state.value.isListening) {
+                        _state.value = _state.value.copy(isListening = false, partialText = "")
+                        destroyRecognizer()
+                    }
+                }
+                stopTimeoutRunnable = runnable
+                mainHandler.postDelayed(runnable, 800L)
+            }
+        }
+    }
+
+    private fun cancelStopTimeout() {
+        stopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopTimeoutRunnable = null
+    }
+
+    private fun destroyRecognizer() {
+        cancelStopTimeout()
+        activeCallback = null
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
+    }
+}
+
+private val Context.prompterDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "contentflow_prompter_store"
+)
+
+class AndroidPrompterSettingsStore(
+    private val context: Context
+) : PrompterSettingsStore {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    private val settingsKey = stringPreferencesKey("prompter_settings_json")
+
+    override val settings: Flow<PrompterSettings> =
+        context.prompterDataStore.data.map { prefs ->
+            val raw = prefs[settingsKey] ?: return@map PrompterSettings()
+            runCatching { json.decodeFromString<PrompterSettings>(raw) }
+                .getOrDefault(PrompterSettings())
+        }
+
+    override suspend fun updateSettings(transform: (PrompterSettings) -> PrompterSettings) {
+        context.prompterDataStore.edit { prefs ->
+            val current = prefs[settingsKey]
+                ?.let { runCatching { json.decodeFromString<PrompterSettings>(it) }.getOrNull() }
+                ?: PrompterSettings()
+            val updated = transform(current)
+            prefs[settingsKey] = json.encodeToString(updated)
+        }
     }
 }

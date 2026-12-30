@@ -1,0 +1,40 @@
+name: ContentFlow iOS KMP Check
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  ios-kmp-build-and-test:
+    name: Build ComposeApp Framework & Run iOS Simulator Tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle 9.9.3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.9.3
+
+      - name: Compile, test on iOS Simulator & link framework
+        run: gradle :composeApp:iosSimulatorArm64Test :composeApp:linkDebugFrameworkIosSimulatorArm64 --no-daemon --max-workers=2
+
+      - name: Upload iOS Simulator test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-test-results
+          path: composeApp/build/reports/tests/iosSimulatorArm64Test/
+          if-no-files-found: ignore

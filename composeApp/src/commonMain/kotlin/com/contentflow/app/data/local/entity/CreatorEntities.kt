@@ -16,14 +16,19 @@ data class ScriptEntity(
     val publishingDateMillis: Long?,
     val reminderEnabled: Boolean,
     val isFavorite: Boolean,
+    val isPinned: Boolean = false,
     val instagramCaption: String,
     val youtubeDescription: String,
     val hashtags: String,
+    val links: String = "",
     val voiceOverNotes: String,
     val thumbnailIdea: String,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
-    val syncedAtMillis: Long?
+    val syncedAtMillis: Long?,
+    val sentAtMillis: Long? = null,
+    val reminderSentAtMillis: Long? = null,
+    val recordedVideoUri: String = ""
 )
 
 @Entity(tableName = "caption_templates")
@@ -55,5 +60,16 @@ data class CreatorNoteEntity(
     val isPinned: Boolean,
     val linkedScriptId: String?,
     val createdAtMillis: Long,
+    val updatedAtMillis: Long
+)
+
+@Entity(tableName = "creator_links")
+data class CreatorLinkEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val url: String,
+    val note: String,
+    val category: String,
+    val isFavorite: Boolean,
     val updatedAtMillis: Long
 )

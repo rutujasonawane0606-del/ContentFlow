@@ -6,6 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -14,17 +17,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,12 +95,185 @@ fun PlatformBadge(
         shape = RoundedCornerShape(6.dp)
     ) {
         Text(
-            text = platform.shortLabel,
+            text = platform.label,
             color = color,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
+    }
+}
+
+@Composable
+fun SentStatusBadge(
+    script: Script,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    showPending: Boolean = false
+) {
+    val sentAt = script.sentAtMillis
+    val label = when {
+        sentAt != null -> if (compact) {
+            "✓ Sent • ${DateFormatter.formatDate(sentAt)}"
+        } else {
+            "✓ Sent • ${DateFormatter.formatDate(sentAt)} (${DateFormatter.formatTime12Hour(sentAt)})"
+        }
+        script.status == ScriptStatus.PUBLISHED -> "✓ Published"
+        showPending -> "⏳ Not Sent Yet"
+        else -> null
+    } ?: return
+
+    val isDone = script.isSentOrUsed
+    val badgeColor = if (isDone) CreatorColors.MintGreen else CreatorColors.AmberGold
+    Surface(
+        modifier = modifier,
+        color = badgeColor.copy(alpha = 0.13f),
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f))
+    ) {
+        Text(
+            text = label,
+            color = badgeColor,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PlatformSelector(
+    selectedPlatform: PlatformType,
+    onPlatformSelected: (PlatformType) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    var isCustomExpanded by remember {
+        mutableStateOf(
+            selectedPlatform == PlatformType.OTHER || !PlatformType.isPreset(selectedPlatform)
+        )
+    }
+    var customText by remember {
+        mutableStateOf(
+            if (selectedPlatform != PlatformType.OTHER && !PlatformType.isPreset(selectedPlatform)) {
+                selectedPlatform.label
+            } else {
+                ""
+            }
+        )
+    }
+
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = CreatorColors.GlassSurface,
+        labelColor = CreatorColors.TextSecondary,
+        selectedContainerColor = CreatorColors.SpotlightStart,
+        selectedLabelColor = CreatorColors.IndigoDeep
+    )
+    val chipBorder = FilterChipDefaults.filterChipBorder(
+        enabled = true,
+        selected = false,
+        borderColor = CreatorColors.GlassBorder,
+        selectedBorderColor = CreatorColors.IndigoPrimary
+    )
+
+    val otherSelected = isCustomExpanded || selectedPlatform == PlatformType.OTHER || !PlatformType.isPreset(selectedPlatform)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (compact) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(PlatformType.entries) { preset ->
+                    FilterChip(
+                        selected = !otherSelected && selectedPlatform == preset,
+                        onClick = {
+                            isCustomExpanded = false
+                            onPlatformSelected(preset)
+                        },
+                        colors = chipColors,
+                        border = chipBorder,
+                        label = { Text(preset.label, fontWeight = FontWeight.Medium) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = otherSelected,
+                        onClick = {
+                            isCustomExpanded = true
+                            onPlatformSelected(
+                                if (customText.isNotBlank()) PlatformType.custom(customText)
+                                else PlatformType.OTHER
+                            )
+                        },
+                        colors = chipColors,
+                        border = chipBorder,
+                        label = { Text("Other", fontWeight = FontWeight.SemiBold) }
+                    )
+                }
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PlatformType.entries.forEach { preset ->
+                    FilterChip(
+                        selected = !otherSelected && selectedPlatform == preset,
+                        onClick = {
+                            isCustomExpanded = false
+                            onPlatformSelected(preset)
+                        },
+                        colors = chipColors,
+                        border = chipBorder,
+                        label = { Text(preset.label, fontWeight = FontWeight.Medium) }
+                    )
+                }
+                FilterChip(
+                    selected = otherSelected,
+                    onClick = {
+                        isCustomExpanded = true
+                        onPlatformSelected(
+                            if (customText.isNotBlank()) PlatformType.custom(customText)
+                            else PlatformType.OTHER
+                        )
+                    },
+                    colors = chipColors,
+                    border = chipBorder,
+                    label = { Text("Other", fontWeight = FontWeight.SemiBold) }
+                )
+            }
+        }
+
+        if (otherSelected) {
+            OutlinedTextField(
+                value = customText,
+                onValueChange = { value ->
+                    customText = value
+                    onPlatformSelected(
+                        if (value.isNotBlank()) PlatformType.custom(value) else PlatformType.OTHER
+                    )
+                },
+                label = { Text("Custom Platform Name (Optional)") },
+                placeholder = { Text("उदा. Moj, WhatsApp, Spotify (किंवा Other ठेवा)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = CreatorColors.GlassSurface,
+                    unfocusedContainerColor = CreatorColors.GlassSurface,
+                    focusedBorderColor = CreatorColors.InputFocusOutline,
+                    unfocusedBorderColor = CreatorColors.GlassBorder,
+                    focusedLabelColor = CreatorColors.InputFocusOutline,
+                    cursorColor = CreatorColors.InputFocusOutline
+                )
+            )
+        }
     }
 }
 
@@ -465,6 +654,7 @@ fun SimpleDatePickerDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SimpleTimePickerDialog(
     initialMillis: Long?,
@@ -483,133 +673,337 @@ fun SimpleTimePickerDialog(
     var minute by remember { mutableStateOf(baseParts.minute) }
     var isPm by remember { mutableStateOf(initialIsPm) }
 
-    AlertDialog(
+    val formattedTime = "${hour12.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')} ${if (isPm) "PM" else "AM"}"
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Select Reminder Time",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+        sheetState = sheetState,
+        containerColor = CreatorColors.ObsidianBg
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Soft Pastel Header Banner + Live Selected Time Badge
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, CreatorColors.IndigoPrimary.copy(alpha = 0.28f)),
+                color = Color.Transparent
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(CreatorColors.SpotlightStart, CreatorColors.SpotlightEnd)
+                            )
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Hour Stepper
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        TextButton(onClick = { hour12 = if (hour12 == 12) 1 else hour12 + 1 }) {
-                            Text("+", style = MaterialTheme.typography.titleLarge)
-                        }
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(12.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(CreatorColors.IndigoPrimary, CreatorColors.CoralAccent)
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = hour12.toString().padStart(2, '0'),
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            Icon(
+                                imageVector = CreatorIcons.Bell,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                        TextButton(onClick = { hour12 = if (hour12 == 1) 12 else hour12 - 1 }) {
-                            Text("-", style = MaterialTheme.typography.titleLarge)
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "Reminder Time",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = CreatorColors.TextPrimary
+                            )
+                            Text(
+                                text = "Pick when to get notified",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CreatorColors.TextSecondary
+                            )
                         }
                     }
 
-                    Text(":", style = MaterialTheme.typography.headlineMedium)
-
-                    // Minute Stepper
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        TextButton(onClick = { minute = (minute + 1) % 60 }) {
-                            Text("+", style = MaterialTheme.typography.titleLarge)
-                        }
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = minute.toString().padStart(2, '0'),
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                            )
-                        }
-                        TextButton(onClick = { minute = if (minute == 0) 59 else minute - 1 }) {
-                            Text("-", style = MaterialTheme.typography.titleLarge)
-                        }
+                    Surface(
+                        color = CreatorColors.IndigoPrimary,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = formattedTime,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
+                }
+            }
 
-                    // AM / PM Toggle
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(false to "AM", true to "PM").forEach { (pmValue, label) ->
-                            val selected = isPm == pmValue
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { isPm = pmValue },
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(10.dp)
+            // Quick 1-Tap Creator Schedule Times
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Quick Presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CreatorColors.TextSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val quickTimes = listOf(
+                        Triple(9, 0, false) to "9:00 AM",
+                        Triple(12, 0, true) to "12:00 PM",
+                        Triple(5, 0, true) to "5:00 PM",
+                        Triple(7, 0, true) to "7:00 PM",
+                        Triple(9, 0, true) to "9:00 PM"
+                    )
+                    quickTimes.forEach { (triple, label) ->
+                        val active = hour12 == triple.first && minute == triple.second && isPm == triple.third
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                hour12 = triple.first
+                                minute = triple.second
+                                isPm = triple.third
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = CreatorColors.GlassSurface,
+                                labelColor = CreatorColors.TextSecondary,
+                                selectedContainerColor = CreatorColors.SpotlightStart,
+                                selectedLabelColor = CreatorColors.IndigoDeep
+                            ),
+                            label = { Text(label, fontWeight = FontWeight.Medium) }
+                        )
+                    }
+                }
+            }
+
+            // Sleek Interactive Time Dial Card
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = CreatorColors.GlassSurface,
+                border = BorderStroke(1.dp, CreatorColors.GlassBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        TimeStepperColumn(
+                            value = hour12.toString().padStart(2, '0'),
+                            label = "HOUR",
+                            onIncrement = { hour12 = if (hour12 == 12) 1 else hour12 + 1 },
+                            onDecrement = { hour12 = if (hour12 == 1) 12 else hour12 - 1 }
+                        )
+
+                        Text(
+                            text = ":",
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = CreatorColors.IndigoPrimary
+                        )
+
+                        TimeStepperColumn(
+                            value = minute.toString().padStart(2, '0'),
+                            label = "MIN",
+                            onIncrement = { minute = (minute + 5) % 60 },
+                            onDecrement = { minute = if (minute < 5) (60 + minute - 5) else minute - 5 }
+                        )
+
+                        // Sleek AM / PM Switcher
+                        Surface(
+                            color = CreatorColors.ChipSurface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CreatorColors.GlassBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                )
+                                listOf(false to "AM", true to "PM").forEach { (pmValue, label) ->
+                                    val selected = isPm == pmValue
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .then(
+                                                if (selected) {
+                                                    Modifier.background(
+                                                        Brush.linearGradient(
+                                                            listOf(CreatorColors.IndigoPrimary, CreatorColors.CoralAccent)
+                                                        )
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .clickable { isPm = pmValue }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) Color.White else CreatorColors.TextSecondary,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
 
-                // Quick minute presets
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0, 15, 30, 45).forEach { preset ->
-                        val selected = minute == preset
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { minute = preset },
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = ":${preset.toString().padStart(2, '0')}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+            // Action Buttons (Equal Width & Height)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CreatorColors.GlassBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = CreatorColors.TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val hour24 = when {
+                            !isPm && hour12 == 12 -> 0
+                            isPm && hour12 == 12 -> 12
+                            isPm -> hour12 + 12
+                            else -> hour12
                         }
-                    }
+                        onTimeSelected(hour24, minute)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CreatorColors.ButtonPrimary,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                ) {
+                    Text(
+                        text = "Set $formattedTime",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val hour24 = when {
-                    !isPm && hour12 == 12 -> 0
-                    isPm && hour12 == 12 -> 12
-                    isPm -> hour12 + 12
-                    else -> hour12
-                }
-                onTimeSelected(hour24, minute)
-            }) {
-                Text("Set Time", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
             }
         }
-    )
+    }
+}
+
+@Composable
+private fun TimeStepperColumn(
+    value: String,
+    label: String,
+    onIncrement: () -> Unit,
+    onDecrement: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onIncrement),
+            color = CreatorColors.SpotlightStart,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, CreatorColors.IndigoPrimary.copy(alpha = 0.25f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = CreatorColors.IndigoDeep
+                )
+            }
+        }
+
+        Surface(
+            color = CreatorColors.GlassElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, CreatorColors.IndigoPrimary.copy(alpha = 0.2f))
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = CreatorColors.TextPrimary
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CreatorColors.TextMuted
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDecrement),
+            color = CreatorColors.SpotlightStart,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, CreatorColors.IndigoPrimary.copy(alpha = 0.25f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = "−",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = CreatorColors.IndigoDeep
+                )
+            }
+        }
+    }
 }

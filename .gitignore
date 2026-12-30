@@ -19,6 +19,8 @@ local.properties
 # Keystores & Firebase secrets
 *.jks
 *.keystore
+*.pepk
+keystore.properties
 androidApp/google-services.json
 
 # OS files

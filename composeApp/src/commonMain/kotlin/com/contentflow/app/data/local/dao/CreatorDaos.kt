@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.contentflow.app.data.local.entity.CaptionTemplateEntity
+import com.contentflow.app.data.local.entity.CreatorLinkEntity
 import com.contentflow.app.data.local.entity.CreatorNoteEntity
 import com.contentflow.app.data.local.entity.HashtagGroupEntity
 import com.contentflow.app.data.local.entity.ScriptEntity
@@ -12,7 +13,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ScriptDao {
-    @Query("SELECT * FROM scripts ORDER BY updatedAtMillis DESC")
+    @Query("SELECT * FROM scripts ORDER BY isPinned DESC, updatedAtMillis DESC")
     fun observeAll(): Flow<List<ScriptEntity>>
 
     @Query("SELECT * FROM scripts")
@@ -35,6 +36,12 @@ interface ScriptDao {
 
     @Query("DELETE FROM scripts WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM scripts")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM scripts WHERE id LIKE 'seed_%'")
+    suspend fun deleteSeedRecords()
 }
 
 @Dao
@@ -56,6 +63,12 @@ interface CaptionDao {
 
     @Query("DELETE FROM caption_templates WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM caption_templates")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM caption_templates WHERE id LIKE 'seed_%'")
+    suspend fun deleteSeedRecords()
 }
 
 @Dao
@@ -77,6 +90,12 @@ interface HashtagDao {
 
     @Query("DELETE FROM hashtag_groups WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM hashtag_groups")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM hashtag_groups WHERE id LIKE 'seed_%'")
+    suspend fun deleteSeedRecords()
 }
 
 @Dao
@@ -98,4 +117,31 @@ interface NoteDao {
 
     @Query("DELETE FROM creator_notes WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM creator_notes")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM creator_notes WHERE id LIKE 'seed_%'")
+    suspend fun deleteSeedRecords()
+}
+
+@Dao
+interface LinkDao {
+    @Query("SELECT * FROM creator_links ORDER BY isFavorite DESC, updatedAtMillis DESC")
+    fun observeAll(): Flow<List<CreatorLinkEntity>>
+
+    @Query("SELECT * FROM creator_links")
+    suspend fun getAllOnce(): List<CreatorLinkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CreatorLinkEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<CreatorLinkEntity>)
+
+    @Query("DELETE FROM creator_links WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM creator_links")
+    suspend fun deleteAll()
 }

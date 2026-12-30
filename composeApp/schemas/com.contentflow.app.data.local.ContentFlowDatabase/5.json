@@ -1,12 +1,12 @@
 {
   "formatVersion": 1,
   "database": {
-    "version": 1,
-    "identityHash": "5bae24534a8770a53f6ebde3b017221f",
+    "version": 5,
+    "identityHash": "2b2d9289f0dbadd2be5b8d3586247494",
     "entities": [
       {
         "tableName": "scripts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `body` TEXT NOT NULL, `status` TEXT NOT NULL, `platform` TEXT NOT NULL, `category` TEXT NOT NULL, `editorName` TEXT NOT NULL, `publishingDateMillis` INTEGER, `reminderEnabled` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `instagramCaption` TEXT NOT NULL, `youtubeDescription` TEXT NOT NULL, `hashtags` TEXT NOT NULL, `voiceOverNotes` TEXT NOT NULL, `thumbnailIdea` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, `syncedAtMillis` INTEGER, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `body` TEXT NOT NULL, `status` TEXT NOT NULL, `platform` TEXT NOT NULL, `category` TEXT NOT NULL, `editorName` TEXT NOT NULL, `publishingDateMillis` INTEGER, `reminderEnabled` INTEGER NOT NULL, `isFavorite` INTEGER NOT NULL, `instagramCaption` TEXT NOT NULL, `youtubeDescription` TEXT NOT NULL, `hashtags` TEXT NOT NULL, `links` TEXT NOT NULL, `voiceOverNotes` TEXT NOT NULL, `thumbnailIdea` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, `syncedAtMillis` INTEGER, `sentAtMillis` INTEGER, `reminderSentAtMillis` INTEGER, `recordedVideoUri` TEXT NOT NULL, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -92,6 +92,12 @@
             "notNull": true
           },
           {
+            "fieldPath": "links",
+            "columnName": "links",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
             "fieldPath": "voiceOverNotes",
             "columnName": "voiceOverNotes",
             "affinity": "TEXT",
@@ -119,6 +125,22 @@
             "fieldPath": "syncedAtMillis",
             "columnName": "syncedAtMillis",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "sentAtMillis",
+            "columnName": "sentAtMillis",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "reminderSentAtMillis",
+            "columnName": "reminderSentAtMillis",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "recordedVideoUri",
+            "columnName": "recordedVideoUri",
+            "affinity": "TEXT",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -282,11 +304,65 @@
             "id"
           ]
         }
+      },
+      {
+        "tableName": "creator_links",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL, `note` TEXT NOT NULL, `category` TEXT NOT NULL, `isFavorite` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "category",
+            "columnName": "category",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isFavorite",
+            "columnName": "isFavorite",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMillis",
+            "columnName": "updatedAtMillis",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5bae24534a8770a53f6ebde3b017221f')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2b2d9289f0dbadd2be5b8d3586247494')"
     ]
   }
 }

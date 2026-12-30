@@ -38,4 +38,10 @@ class DashboardViewModel(
             repository.toggleScriptFavorite(scriptId)
         }
     }
+
+    fun markSentUsed(scriptId: String) {
+        viewModelScope.launch {
+            repository.markScriptSent(scriptId)
+        }
+    }
 }

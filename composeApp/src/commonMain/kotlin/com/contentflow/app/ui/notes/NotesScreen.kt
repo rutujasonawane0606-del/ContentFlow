@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,6 +60,7 @@ import com.contentflow.app.domain.model.PlatformType
 import com.contentflow.app.platform.DateFormatter
 import com.contentflow.app.ui.components.CreatorIcons
 import com.contentflow.app.ui.components.PlatformBadge
+import com.contentflow.app.ui.components.PlatformSelector
 import com.contentflow.app.ui.theme.CreatorColors
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -87,16 +91,17 @@ fun NotesScreen(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header + Gradient '+ New Idea' Pill
+                // Action Bar + Purpose Hint
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Notes & Ideas",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = CreatorColors.TextPrimary
+                        text = "Capture rough ideas & trending topics",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CreatorColors.TextSecondary,
+                        modifier = Modifier.weight(1f)
                     )
 
                     Box(
@@ -159,8 +164,9 @@ fun NotesScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = CreatorColors.GlassSurface,
                         unfocusedContainerColor = CreatorColors.GlassSurface,
-                        focusedBorderColor = CreatorColors.IndigoPrimary,
-                        unfocusedBorderColor = CreatorColors.GlassBorder
+                        focusedBorderColor = CreatorColors.InputFocusOutline,
+                        unfocusedBorderColor = CreatorColors.GlassBorder,
+                        cursorColor = CreatorColors.InputFocusOutline
                     )
                 )
 
@@ -191,24 +197,70 @@ fun NotesScreen(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(state.notes, key = { it.id }) { note ->
-                    CreatorNoteCard(
-                        note = note,
-                        onTogglePin = { viewModel.togglePin(note) },
-                        onEdit = {
-                            editingNote = note
-                            showNoteDialog = true
-                        },
-                        onDelete = { viewModel.deleteNote(note.id) },
-                        onConvertOrOpenScript = {
-                            val linkedId = note.linkedScriptId
-                            if (linkedId != null) {
-                                onOpenScript(linkedId)
-                            } else {
-                                viewModel.convertToScript(note, onOpenScript)
+                if (state.notes.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = CreatorColors.GlassSurface),
+                            border = BorderStroke(1.dp, CreatorColors.GlassBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Capture Ideas Before Scripting",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CreatorColors.TextPrimary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "Save trending topics, video hooks, thumbnail ideas & voice-over notes here — then turn any note into a Script with 1 tap.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = CreatorColors.TextMuted,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Button(
+                                    onClick = {
+                                        editingNote = null
+                                        showNoteDialog = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CreatorColors.ButtonPrimary,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Text("+ Add First Idea", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
-                    )
+                    }
+                } else {
+                    items(state.notes, key = { it.id }) { note ->
+                        CreatorNoteCard(
+                            note = note,
+                            onTogglePin = { viewModel.togglePin(note) },
+                            onEdit = {
+                                editingNote = note
+                                showNoteDialog = true
+                            },
+                            onDelete = { viewModel.deleteNote(note.id) },
+                            onConvertOrOpenScript = {
+                                val linkedId = note.linkedScriptId
+                                if (linkedId != null) {
+                                    onOpenScript(linkedId)
+                                } else {
+                                    viewModel.convertToScript(note, onOpenScript)
+                                }
+                            }
+                        )
+                    }
                 }
                 item { Spacer(Modifier.height(20.dp)) }
             }
@@ -311,7 +363,7 @@ private fun CreatorNoteCard(
                         Text(
                             text = note.type.label,
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFBE185D),
+                            color = CreatorColors.CoralAccent,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                         )
                     }
@@ -444,15 +496,11 @@ private fun NoteEditorDialog(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlatformType.entries.forEach { p ->
-                        FilterChip(
-                            selected = platform == p,
-                            onClick = { platform = p },
-                            label = { Text(p.shortLabel) }
-                        )
-                    }
-                }
+                PlatformSelector(
+                    selectedPlatform = platform,
+                    onPlatformSelected = { platform = it },
+                    compact = true
+                )
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },

@@ -1,12 +1,15 @@
 package com.contentflow.app.data.local
 
 import com.contentflow.app.data.local.entity.CaptionTemplateEntity
+import com.contentflow.app.data.local.entity.CreatorLinkEntity
 import com.contentflow.app.data.local.entity.CreatorNoteEntity
 import com.contentflow.app.data.local.entity.HashtagGroupEntity
 import com.contentflow.app.data.local.entity.ScriptEntity
 import com.contentflow.app.domain.model.CaptionTemplate
+import com.contentflow.app.domain.model.CreatorLink
 import com.contentflow.app.domain.model.CreatorNote
 import com.contentflow.app.domain.model.HashtagGroup
+import com.contentflow.app.domain.model.LinkCategory
 import com.contentflow.app.domain.model.NoteType
 import com.contentflow.app.domain.model.PlatformType
 import com.contentflow.app.domain.model.Script
@@ -25,14 +28,19 @@ fun ScriptEntity.toDomain(): Script = Script(
     publishingDateMillis = publishingDateMillis,
     reminderEnabled = reminderEnabled,
     isFavorite = isFavorite,
+    isPinned = isPinned,
     instagramCaption = instagramCaption,
     youtubeDescription = youtubeDescription,
     hashtags = hashtags,
+    links = links,
     voiceOverNotes = voiceOverNotes,
     thumbnailIdea = thumbnailIdea,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
-    syncedAtMillis = syncedAtMillis
+    syncedAtMillis = syncedAtMillis,
+    sentAtMillis = sentAtMillis,
+    reminderSentAtMillis = reminderSentAtMillis,
+    recordedVideoUri = recordedVideoUri
 )
 
 fun Script.toEntity(): ScriptEntity = ScriptEntity(
@@ -47,14 +55,19 @@ fun Script.toEntity(): ScriptEntity = ScriptEntity(
     publishingDateMillis = publishingDateMillis,
     reminderEnabled = reminderEnabled,
     isFavorite = isFavorite,
+    isPinned = isPinned,
     instagramCaption = instagramCaption,
     youtubeDescription = youtubeDescription,
     hashtags = hashtags,
+    links = links,
     voiceOverNotes = voiceOverNotes,
     thumbnailIdea = thumbnailIdea,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
-    syncedAtMillis = syncedAtMillis
+    syncedAtMillis = syncedAtMillis,
+    sentAtMillis = sentAtMillis,
+    reminderSentAtMillis = reminderSentAtMillis,
+    recordedVideoUri = recordedVideoUri
 )
 
 fun CaptionTemplateEntity.toDomain(): CaptionTemplate = CaptionTemplate(
@@ -112,5 +125,25 @@ fun CreatorNote.toEntity(): CreatorNoteEntity = CreatorNoteEntity(
     isPinned = isPinned,
     linkedScriptId = linkedScriptId,
     createdAtMillis = createdAtMillis,
+    updatedAtMillis = updatedAtMillis
+)
+
+fun CreatorLinkEntity.toDomain(): CreatorLink = CreatorLink(
+    id = id,
+    title = title,
+    url = url,
+    note = note,
+    category = LinkCategory.fromName(category),
+    isFavorite = isFavorite,
+    updatedAtMillis = updatedAtMillis
+)
+
+fun CreatorLink.toEntity(): CreatorLinkEntity = CreatorLinkEntity(
+    id = id,
+    title = title,
+    url = url,
+    note = note,
+    category = category.name,
+    isFavorite = isFavorite,
     updatedAtMillis = updatedAtMillis
 )

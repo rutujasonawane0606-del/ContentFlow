@@ -4,6 +4,7 @@ import com.contentflow.app.domain.model.AuthResult
 import com.contentflow.app.domain.model.AuthUser
 import com.contentflow.app.domain.model.CaptionTemplate
 import com.contentflow.app.domain.model.CloudSyncBundle
+import com.contentflow.app.domain.model.CreatorLink
 import com.contentflow.app.domain.model.CreatorNote
 import com.contentflow.app.domain.model.HashtagGroup
 import com.contentflow.app.domain.model.Script
@@ -14,6 +15,7 @@ import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
+import java.net.URI
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.ConcurrentHashMap
@@ -59,8 +61,9 @@ class DesktopShareHelper(
             if (script.body.isNotBlank()) appendLine("<h3>FULL SCRIPT</h3><pre>${escapeHtml(script.body)}</pre>")
             if (script.voiceOverNotes.isNotBlank()) appendLine("<h3>VOICE-OVER NOTES</h3><pre>${escapeHtml(script.voiceOverNotes)}</pre>")
             if (script.thumbnailIdea.isNotBlank()) appendLine("<h3>THUMBNAIL IDEA</h3><pre>${escapeHtml(script.thumbnailIdea)}</pre>")
-            if (script.instagramCaption.isNotBlank()) appendLine("<h3>INSTAGRAM CAPTION</h3><pre>${escapeHtml(script.instagramCaption)}</pre>")
-            if (script.youtubeDescription.isNotBlank()) appendLine("<h3>YOUTUBE DESCRIPTION</h3><pre>${escapeHtml(script.youtubeDescription)}</pre>")
+            if (script.instagramCaption.isNotBlank()) appendLine("<h3>${escapeHtml(script.platform.label.uppercase())} CAPTION / POST</h3><pre>${escapeHtml(script.instagramCaption)}</pre>")
+            if (script.youtubeDescription.isNotBlank()) appendLine("<h3>DETAILED DESCRIPTION</h3><pre>${escapeHtml(script.youtubeDescription)}</pre>")
+            if (script.links.isNotBlank()) appendLine("<h3>LINKS & REFERENCES</h3><pre>${escapeHtml(script.links)}</pre>")
             if (script.hashtags.isNotBlank()) appendLine("<h3>HASHTAGS</h3><pre>${escapeHtml(script.hashtags)}</pre>")
             appendLine("</body></html>")
         }
@@ -68,6 +71,42 @@ class DesktopShareHelper(
         runCatching {
             if (Desktop.isDesktopSupported()) {
                 Desktop.getDesktop().open(outFile)
+            }
+        }
+    }
+
+    override fun sendEmail(to: String, subject: String, body: String): Boolean {
+        val cleanRecipient = to.trim()
+        if (cleanRecipient.isBlank()) return false
+        val encodedSubject = java.net.URLEncoder.encode(subject, "UTF-8").replace("+", "%20")
+        val encodedBody = java.net.URLEncoder.encode(body, "UTF-8").replace("+", "%20")
+        openUrl("mailto:$cleanRecipient?subject=$encodedSubject&body=$encodedBody")
+        return true
+    }
+
+    override fun openUrl(url: String) {
+        val cleaned = url.trim()
+        if (cleaned.isBlank()) return
+        val lower = cleaned.lowercase()
+        val hasScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(lower)
+        val isMailTo = lower.startsWith("mailto:")
+        val isHttp = lower.startsWith("http://") || lower.startsWith("https://")
+        if (hasScheme && !isMailTo && !isHttp) return
+        val normalized = if (hasScheme) cleaned else "https://$cleaned"
+        runCatching {
+            val parsed = URI(normalized)
+            if (isMailTo) {
+                if (parsed.schemeSpecificPart.isNullOrBlank()) return@runCatching
+            } else {
+                if (parsed.host.isNullOrBlank()) return@runCatching
+            }
+            if (Desktop.isDesktopSupported()) {
+                val desktop = Desktop.getDesktop()
+                if (isMailTo && desktop.isSupported(Desktop.Action.MAIL)) {
+                    desktop.mail(parsed)
+                } else {
+                    desktop.browse(parsed)
+                }
             }
         }
     }
@@ -105,13 +144,20 @@ class DesktopReminderScheduler : ReminderScheduler {
 }
 
 class DesktopCloudSyncService : CloudSyncService {
+    override val syncStatus: StateFlow<CloudSyncStatus> = MutableStateFlow(CloudSyncStatus()).asStateFlow()
     override fun isCloudConfigured(): Boolean = false
     override suspend fun syncScript(script: Script): Boolean = false
     override suspend fun deleteScript(scriptId: String): Boolean = false
     override suspend fun syncCaption(caption: CaptionTemplate): Boolean = false
+    override suspend fun deleteCaption(captionId: String): Boolean = false
     override suspend fun syncHashtagGroup(group: HashtagGroup): Boolean = false
+    override suspend fun deleteHashtagGroup(groupId: String): Boolean = false
     override suspend fun syncNote(note: CreatorNote): Boolean = false
+    override suspend fun deleteNote(noteId: String): Boolean = false
+    override suspend fun syncLink(link: CreatorLink): Boolean = false
+    override suspend fun deleteLink(linkId: String): Boolean = false
     override suspend fun fetchAllFromCloud(): CloudSyncBundle? = null
+    override suspend fun deleteAllUserData(): Boolean = false
 }
 
 class DesktopAuthService : AuthService {
@@ -139,5 +185,55 @@ class DesktopAuthService : AuthService {
 
     override suspend fun signOut() {
         _currentUser.value = null
+    }
+
+    override suspend fun deleteAccount(): AuthResult {
+        _currentUser.value = null
+        return AuthResult.Error("Account deletion is available on Android.")
+    }
+}
+
+class DesktopVoiceInputHelper : VoiceInputHelper {
+    private val _state = MutableStateFlow(VoiceInputState(isSupported = false))
+    override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
+    override fun isAvailable(): Boolean = false
+    override fun startListening(languageTag: String, onFinalText: (String) -> Unit) = Unit
+    override fun stopListening() = Unit
+    override fun clearError() = Unit
+}
+
+
+class DesktopPrompterSettingsStore : PrompterSettingsStore {
+    private val json = kotlinx.serialization.json.Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    private val settingsFile = java.io.File(
+        System.getProperty("user.home"),
+        ".contentflow/prompter_settings.json"
+    )
+    private val state = MutableStateFlow(loadInitial())
+
+    override val settings: kotlinx.coroutines.flow.Flow<com.contentflow.app.domain.model.PrompterSettings> =
+        state.asStateFlow()
+
+    override suspend fun updateSettings(
+        transform: (com.contentflow.app.domain.model.PrompterSettings) -> com.contentflow.app.domain.model.PrompterSettings
+    ) {
+        val updated = transform(state.value)
+        state.value = updated
+        runCatching {
+            settingsFile.parentFile?.mkdirs()
+            settingsFile.writeText(json.encodeToString(updated))
+        }
+    }
+
+    private fun loadInitial(): com.contentflow.app.domain.model.PrompterSettings {
+        if (!settingsFile.exists()) return com.contentflow.app.domain.model.PrompterSettings()
+        return runCatching {
+            json.decodeFromString<com.contentflow.app.domain.model.PrompterSettings>(
+                settingsFile.readText()
+            )
+        }.getOrDefault(com.contentflow.app.domain.model.PrompterSettings())
     }
 }

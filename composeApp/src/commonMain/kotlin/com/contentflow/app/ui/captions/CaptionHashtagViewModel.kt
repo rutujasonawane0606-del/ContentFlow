@@ -4,12 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.contentflow.app.data.repository.CreatorRepository
 import com.contentflow.app.domain.model.CaptionTemplate
+import com.contentflow.app.domain.model.CreatorLink
 import com.contentflow.app.domain.model.HashtagGroup
+import com.contentflow.app.domain.model.LinkCategory
 import com.contentflow.app.domain.model.PlatformType
 import com.contentflow.app.domain.model.ScriptCategory
 import com.contentflow.app.platform.ClipboardHelper
 import com.contentflow.app.platform.IdGenerator
 import com.contentflow.app.platform.PlatformTime
+import com.contentflow.app.platform.ShareHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,45 +21,73 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class CaptionHashtagUiState(
-    val activeTab: Int = 0, // 0 = Instagram Captions, 1 = YouTube Descriptions, 2 = Hashtag Groups
+    val activeTab: Int = 0, // 0 = Captions, 1 = Links, 2 = Hashtag Groups
     val searchQuery: String = "",
-    val instagramCaptions: List<CaptionTemplate> = emptyList(),
-    val youtubeDescriptions: List<CaptionTemplate> = emptyList(),
-    val hashtagGroups: List<HashtagGroup> = emptyList()
+    val selectedPlatform: PlatformType? = null,
+    val availablePlatforms: List<PlatformType> = listOf(PlatformType.INSTAGRAM, PlatformType.YOUTUBE),
+    val selectedLinkCategory: LinkCategory? = null,
+    val availableLinkCategories: List<LinkCategory> = LinkCategory.entries,
+    val captions: List<CaptionTemplate> = emptyList(),
+    val links: List<CreatorLink> = emptyList(),
+    val hashtagGroups: List<HashtagGroup> = emptyList(),
+    val selectedBundleLinkIds: Set<String> = emptySet()
 )
 
 class CaptionHashtagViewModel(
     private val repository: CreatorRepository,
-    private val clipboardHelper: ClipboardHelper
+    private val clipboardHelper: ClipboardHelper,
+    private val shareHelper: ShareHelper
 ) : ViewModel() {
 
     private val activeTab = MutableStateFlow(0)
     private val searchQuery = MutableStateFlow("")
+    private val selectedPlatform = MutableStateFlow<PlatformType?>(null)
+    private val selectedLinkCategory = MutableStateFlow<LinkCategory?>(null)
+    private val selectedBundleIds = MutableStateFlow<Set<String>>(emptySet())
 
     val uiState: StateFlow<CaptionHashtagUiState> = combine(
         repository.observeCaptions(),
+        repository.observeLinks(),
         repository.observeHashtagGroups(),
-        activeTab,
-        searchQuery
-    ) { captions, groups, tab, query ->
+        combine(activeTab, searchQuery) { t, q -> t to q },
+        combine(selectedPlatform, selectedLinkCategory, selectedBundleIds) { p, c, b -> Triple(p, c, b) }
+    ) { captions, links, groups, (tab, query), (platformFilter, linkCatFilter, bundleIds) ->
         val q = query.trim().lowercase()
-        val filteredCaptions = captions.filter {
-            q.isEmpty() || it.title.lowercase().contains(q) || it.content.lowercase().contains(q)
+        val platforms = (listOf(PlatformType.INSTAGRAM, PlatformType.YOUTUBE) + captions.map { it.platform }).distinct()
+
+        val filteredCaptions = captions.filter { item ->
+            val matchesQuery = q.isEmpty() || item.title.lowercase().contains(q) || item.content.lowercase().contains(q)
+            val matchesPlatform = platformFilter == null || item.platform == platformFilter || item.platform == PlatformType.BOTH
+            matchesQuery && matchesPlatform
         }
+
+        val filteredLinks = links.filter { link ->
+            val matchesQuery = q.isEmpty() ||
+                link.title.lowercase().contains(q) ||
+                link.url.lowercase().contains(q) ||
+                link.note.lowercase().contains(q)
+            val matchesCategory = linkCatFilter == null || link.category == linkCatFilter
+            matchesQuery && matchesCategory
+        }
+
         val filteredGroups = groups.filter {
             q.isEmpty() || it.name.lowercase().contains(q) || it.hashtags.lowercase().contains(q)
         }
 
+        val linkCategories = (LinkCategory.entries + links.map { it.category }).distinct()
+        val existingIds = links.map { it.id }.toSet()
+
         CaptionHashtagUiState(
             activeTab = tab,
             searchQuery = query,
-            instagramCaptions = filteredCaptions.filter {
-                it.platform == PlatformType.INSTAGRAM || it.platform == PlatformType.BOTH
-            },
-            youtubeDescriptions = filteredCaptions.filter {
-                it.platform == PlatformType.YOUTUBE || it.platform == PlatformType.BOTH
-            },
-            hashtagGroups = filteredGroups
+            selectedPlatform = platformFilter,
+            availablePlatforms = platforms,
+            selectedLinkCategory = linkCatFilter,
+            availableLinkCategories = linkCategories,
+            captions = filteredCaptions,
+            links = filteredLinks,
+            hashtagGroups = filteredGroups,
+            selectedBundleLinkIds = bundleIds.intersect(existingIds)
         )
     }.stateIn(
         scope = viewModelScope,
@@ -72,8 +103,41 @@ class CaptionHashtagViewModel(
         searchQuery.value = query
     }
 
+    fun selectPlatform(platform: PlatformType?) {
+        selectedPlatform.value = platform
+    }
+
+    fun selectLinkCategory(category: LinkCategory?) {
+        selectedLinkCategory.value = category
+    }
+
     fun copyToClipboard(label: String, text: String) {
         clipboardHelper.copyText(label, text)
+    }
+
+    fun openUrl(url: String) {
+        shareHelper.openUrl(url)
+    }
+
+    fun toggleBundleSelection(id: String) {
+        selectedBundleIds.value = if (id in selectedBundleIds.value) {
+            selectedBundleIds.value - id
+        } else {
+            selectedBundleIds.value + id
+        }
+    }
+
+    fun clearBundleSelection() {
+        selectedBundleIds.value = emptySet()
+    }
+
+    fun copySelectedBundle(): Int {
+        val current = uiState.value
+        val selected = current.links.filter { it.id in current.selectedBundleLinkIds }
+        if (selected.isEmpty()) return 0
+        val bundleText = selected.joinToString("\n") { it.formatForCopy() }
+        clipboardHelper.copyText("Studio Links Bundle", bundleText)
+        return selected.size
     }
 
     fun saveCaption(existingId: String?, title: String, content: String, platform: PlatformType) {
@@ -100,6 +164,42 @@ class CaptionHashtagViewModel(
     fun deleteCaption(id: String) {
         viewModelScope.launch {
             repository.deleteCaption(id)
+        }
+    }
+
+    fun saveLink(
+        existingId: String?,
+        title: String,
+        url: String,
+        note: String,
+        category: LinkCategory,
+        isFavorite: Boolean = false
+    ) {
+        viewModelScope.launch {
+            repository.saveLink(
+                CreatorLink(
+                    id = existingId ?: IdGenerator.newId("lnk"),
+                    title = title.trim(),
+                    url = url.trim(),
+                    note = note.trim(),
+                    category = category,
+                    isFavorite = isFavorite,
+                    updatedAtMillis = PlatformTime.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun toggleLinkFavorite(link: CreatorLink) {
+        viewModelScope.launch {
+            repository.toggleLinkFavorite(link)
+        }
+    }
+
+    fun deleteLink(id: String) {
+        selectedBundleIds.value = selectedBundleIds.value - id
+        viewModelScope.launch {
+            repository.deleteLink(id)
         }
     }
 
